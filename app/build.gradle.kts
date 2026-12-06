@@ -13,15 +13,34 @@ android {
         applicationId = "mx.ixtlan.tv"
         minSdk = 21
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        // GitHub Actions pone GITHUB_RUN_NUMBER: cada build sube la versión (lo usa la auto-actualización)
+        val build = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1
+        versionCode = build
+        versionName = "1.1.$build"
 
-        // URL base de tu portal (con "/" final, requerido por Retrofit)
-        buildConfigField("String", "PORTAL_BASE_URL", "\"https://inspiring-gumption-75c57b.netlify.app/\"")
+        // Proyecto Supabase del portal (misma URL y llave pública anon que usa el portal web)
+        buildConfigField("String", "SUPABASE_URL", "\"https://jgajvinjzgjhnwedhybv.supabase.co/\"")
+        buildConfigField("String", "SUPABASE_ANON_KEY", "\"eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImpnYWp2aW5qemdqaG53ZWRoeWJ2Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTY0NDU1MzgsImV4cCI6MjExMjAyMTUzOH0.p8X5ZV8Cv5S3apPfFEv0_klztJag97eSZKqO8_qpLec\"")
+        buildConfigField("String", "PORTAL_URL", "\"inspiring-gumption-75c57b.netlify.app\"")
+        buildConfigField("String", "GITHUB_REPO", "\"oscarmartinezrodriguezcbtis-code/Ixtl-n-tv\"")
+    }
+
+    // Firma FIJA: todas las versiones deben firmarse con la misma llave para poder actualizarse encima.
+    signingConfigs {
+        create("ixtlan") {
+            storeFile = file("ixtlan-tv.keystore")
+            storePassword = "ixtlantv"
+            keyAlias = "ixtlantv"
+            keyPassword = "ixtlantv"
+        }
     }
 
     buildTypes {
+        debug {
+            signingConfig = signingConfigs.getByName("ixtlan")
+        }
         release {
+            signingConfig = signingConfigs.getByName("ixtlan")
             isMinifyEnabled = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }

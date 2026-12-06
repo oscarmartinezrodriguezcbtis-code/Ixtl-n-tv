@@ -13,8 +13,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -41,6 +39,7 @@ import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.delay
 import mx.ixtlan.tv.data.model.PlaybackRequest
 import mx.ixtlan.tv.player.PlayerFactory
+import mx.ixtlan.tv.ui.components.TvButton
 
 @OptIn(UnstableApi::class)
 @Composable
@@ -153,8 +152,8 @@ private fun PlayerErrorOverlay(title: String, message: String, onRetry: () -> Un
             Text(message, fontSize = 18.sp, color = Color(0xFFFF6B6B))
             Spacer(Modifier.height(24.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                Button(onClick = onRetry, modifier = Modifier.focusRequester(retryFocus)) { Text("Reintentar") }
-                OutlinedButton(onClick = onExit) { Text("Volver") }
+                TvButton("Reintentar", onRetry, modifier = Modifier.focusRequester(retryFocus))
+                TvButton("Volver", onExit, primary = false)
             }
         }
     }

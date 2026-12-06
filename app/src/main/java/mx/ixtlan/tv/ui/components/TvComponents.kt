@@ -29,6 +29,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 
 /** Fila navegable con D-pad: se resalta al recibir foco y responde a OK/Enter. */
@@ -89,5 +90,43 @@ fun ChannelLogo(url: String?, name: String, width: Dp = 64.dp, height: Dp = 40.d
                 modifier = Modifier.size(width, height).padding(2.dp),
             )
         }
+    }
+}
+
+/**
+ * Botón para control remoto con colores explícitos (el Button de Material3 en algunas
+ * TVs se veía blanco y sin texto). Sin foco: gris con texto claro. Con foco: turquesa con texto oscuro.
+ */
+@Composable
+fun TvButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    primary: Boolean = true,
+    enabled: Boolean = true,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
+    val colors = MaterialTheme.colorScheme
+    val bg = when {
+        focused -> colors.primary
+        primary -> Color(0xFF2B3442)
+        else -> Color(0xFF1C222B)
+    }
+    val fg = when {
+        !enabled -> colors.onSurfaceVariant
+        focused -> colors.onPrimary
+        else -> Color.White
+    }
+    Box(
+        modifier = modifier
+            .scale(if (focused) 1.05f else 1f)
+            .clip(RoundedCornerShape(24.dp))
+            .background(bg)
+            .clickable(enabled = enabled, interactionSource = interaction, indication = null, onClick = onClick)
+            .padding(horizontal = 24.dp, vertical = 12.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(text = text, color = fg, fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
     }
 }

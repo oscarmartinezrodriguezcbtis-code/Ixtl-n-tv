@@ -17,7 +17,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -37,6 +36,7 @@ import mx.ixtlan.tv.data.model.Episode
 import mx.ixtlan.tv.data.model.MediaEntry
 import mx.ixtlan.tv.ui.components.ChannelLogo
 import mx.ixtlan.tv.ui.components.FocusRow
+import mx.ixtlan.tv.ui.components.TvButton
 
 private sealed interface CategoryRow {
     data class Header(val title: String) : CategoryRow
@@ -119,8 +119,8 @@ private fun CategoryPane(
         Text("Ixtlán TV", fontSize = 28.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
         Spacer(Modifier.height(8.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = onRefresh) { Text("Actualizar") }
-            OutlinedButton(onClick = onUnlink) { Text("Desvincular") }
+            TvButton("Recargar", onRefresh, primary = false)
+            TvButton("Desvincular", onUnlink, primary = false)
         }
         if (state.warnings.isNotEmpty()) {
             Spacer(Modifier.height(8.dp))

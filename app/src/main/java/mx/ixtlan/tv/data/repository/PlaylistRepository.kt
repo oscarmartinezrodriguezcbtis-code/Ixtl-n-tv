@@ -16,31 +16,21 @@ import mx.ixtlan.tv.data.model.MediaEntry
 import mx.ixtlan.tv.data.model.PlaylistType
 import mx.ixtlan.tv.data.model.PortalPlaylist
 import mx.ixtlan.tv.data.model.XtreamCredentials
-import mx.ixtlan.tv.data.model.parsePortalPlaylists
 import mx.ixtlan.tv.data.network.AppConfig
-import mx.ixtlan.tv.data.network.PortalApi
 import mx.ixtlan.tv.data.network.XtreamApi
 import mx.ixtlan.tv.data.network.XtreamClient
 import mx.ixtlan.tv.data.parser.M3uEntry
 import mx.ixtlan.tv.data.parser.M3uParser
-import okhttp3.HttpUrl.Companion.toHttpUrl
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 
-/** El portal respondió 401/403: el token ya no es válido. */
-class UnauthorizedException : IOException("Token inválido o revocado")
-
 class PlaylistRepository(
-    private val portalApi: PortalApi,
     private val xtreamApi: XtreamApi,
     private val httpClient: OkHttpClient,
     private val json: Json,
 ) {
-    private val portalHost = AppConfig.PORTAL_BASE_URL.toHttpUrl().host
-
     /** categoryKey -> items (M3U se carga completo; Xtream bajo demanda). */
     private val itemsCache = ConcurrentHashMap<String, List<MediaEntry>>()
     private val xtreamClients = ConcurrentHashMap<String, XtreamClient>()
@@ -50,10 +40,9 @@ class PlaylistRepository(
         xtreamClients.clear()
     }
 
-    /** Descarga las listas del portal y construye todas las categorías. */
-    suspend fun loadLibrary(token: String): LibraryResult = withContext(Dispatchers.IO) {
+    /** Construye todas las categorías a partir de las listas asignadas a esta TV. */
+    suspend fun loadLibrary(playlists: List<PortalPlaylist>): LibraryResult = withContext(Dispatchers.IO) {
         clear()
-        val playlists = fetchPlaylists(token)
 
         val results = coroutineScope {
             playlists.mapIndexed { index, p ->
@@ -62,7 +51,7 @@ class PlaylistRepository(
                     val sourceName = p.name.ifBlank { "Lista ${index + 1}" }
                     try {
                         val cats = when (p.resolvedType()) {
-                            PlaylistType.M3U -> loadM3u(sourceId, sourceName, p, token)
+                            PlaylistType.M3U -> loadM3u(sourceId, sourceName, p)
                             PlaylistType.XTREAM -> loadXtream(sourceId, sourceName, p)
                         }
                         cats to null
@@ -143,17 +132,9 @@ class PlaylistRepository(
 
     // -------------------------------------------------------------------
 
-    private suspend fun fetchPlaylists(token: String): List<PortalPlaylist> {
-        val response = portalApi.getPlaylists("Bearer $token")
-        if (response.code() == 401 || response.code() == 403) throw UnauthorizedException()
-        if (!response.isSuccessful) throw IOException("El portal respondió HTTP ${response.code()}")
-        val body = response.body() ?: return emptyList()
-        return parsePortalPlaylists(json, body)
-    }
-
-    private fun loadM3u(sourceId: String, sourceName: String, p: PortalPlaylist, token: String): List<Category> {
+    private fun loadM3u(sourceId: String, sourceName: String, p: PortalPlaylist): List<Category> {
         val entries: List<M3uEntry> = when {
-            !p.url.isNullOrBlank() -> downloadM3u(p.url, token)
+            !p.url.isNullOrBlank() -> downloadM3u(p.url)
             !p.content.isNullOrBlank() -> M3uParser.parse(p.content)
             else -> emptyList()
         }
@@ -181,13 +162,9 @@ class PlaylistRepository(
         }
     }
 
-    private fun downloadM3u(url: String, token: String): List<M3uEntry> {
-        val builder = Request.Builder().url(url)
-        // Solo mandamos el token si la lista vive en tu propio portal
-        if (url.toHttpUrlOrNull()?.host == portalHost) builder.header("Authorization", "Bearer $token")
-
-        httpClient.newCall(builder.build()).execute().use { resp ->
-            if (resp.code == 401 && url.toHttpUrlOrNull()?.host == portalHost) throw UnauthorizedException()
+    private fun downloadM3u(url: String): List<M3uEntry> {
+        val request = Request.Builder().url(url).build()
+        httpClient.newCall(request).execute().use { resp ->
             if (!resp.isSuccessful) throw IOException("HTTP ${resp.code} al descargar la M3U")
             val body = resp.body ?: throw IOException("respuesta vacía")
             return body.charStream().buffered().use { M3uParser.parse(it) }

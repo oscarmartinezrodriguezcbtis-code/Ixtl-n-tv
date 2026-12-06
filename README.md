@@ -29,48 +29,24 @@ mx.ixtlan.tv
 └── ui/                       Pantallas de vinculación, navegación y reproductor
 ```
 
-## Contrato que espera la app de tu portal
+## Cómo se conecta a tu portal (Supabase)
+La app usa el mismo esquema que el canal de Roku, directo contra Supabase con la llave pública `anon`:
 
-### POST /api/device/code
-Request:
-```json
-{ "device_id": "<ANDROID_ID>", "device_name": "Xiaomi MiBox", "platform": "android_tv" }
-```
-Response 200:
-```json
-{ "device_code": "abc...", "user_code": "K7P-4QX", "expires_in": 600, "interval": 5,
-  "verification_uri": "inspiring-gumption-75c57b.netlify.app/vincular" }
-```
-`verification_uri` es opcional (se muestra en pantalla si viene).
+1. **Sesión anónima**: `POST /auth/v1/signup` → la TV obtiene un usuario anónimo; su `auth.uid()` es `devices.id`.
+2. **Código**: upsert en `rest/v1/devices` de `{id, name, pairing_code, code_expires_at}` (6 caracteres, vence en 10 min y se renueva solo).
+3. **Vinculación**: el usuario lo escribe en el portal → `rpc/claim_device` asigna `owner_id`.
+4. **Espera**: la TV consulta `rpc/device_status` cada 5 s → `{ linked, access, access_until }`.
+5. **Listas**: `GET rest/v1/playlists` con el JWT de la TV; la RLS devuelve las del dueño si tiene acceso activo.
+   `kind = m3u` (incluye archivos subidos, guardados como .m3u en Storage) o `xtream` (`url` = servidor).
 
-### POST /api/device/token
-Request: `{ "device_code": "abc...", "device_id": "<ANDROID_ID>" }`
+Requisito en Supabase: **Authentication → Sign In / Providers → Allow anonymous sign-ins** activado.
 
-- Vinculado → `200 { "access_token": "..." }`
-- Pendiente → cualquier código con `{ "error": "authorization_pending" }`
-- Demasiado rápido → `{ "error": "slow_down" }` (la app suma 5 s al intervalo)
-- Expirado → `{ "error": "expired_token" }` o HTTP 404/410 (la app pide un código nuevo)
-- Rechazado → `{ "error": "access_denied" }` o HTTP 403
-
-### GET /api/device/playlists  (Authorization: Bearer <token>)
-Cualquiera de estas formas funciona:
-```json
-[ { "id": "1", "name": "Mi lista", "type": "m3u", "url": "https://.../lista.m3u8" },
-  { "id": "2", "name": "Mi Xtream", "type": "xtream", "server": "http://host:8080",
-    "username": "user", "password": "pass" } ]
-```
-```json
-{ "playlists": [ ... ] }
-{ "m3u": [ ... ], "xtream": [ ... ] }
-```
-También acepta `content` (texto M3U incrustado) en vez de `url`.
-Si responde **401/403**, la app borra el token y vuelve a mostrar el código de vinculación.
-
-Si tus campos se llaman distinto, solo cambia los `@SerialName` en `data/model/DeviceModels.kt`
-y los `@JsonNames` en `data/model/PlaylistModels.kt`.
+## Auto-actualización
+Cada push a `main` compila en GitHub Actions y publica el release `build-N` (versionCode = N).
+La app revisa `releases/latest` al abrir; si hay versión nueva muestra **"Actualizar ahora"**: un clic descarga e instala.
+Todas las versiones se firman con `app/ixtlan-tv.keystore` para que se instalen encima de la anterior.
 
 ## Notas
-- El token solo se envía a tu dominio; si una M3U está en otro host, se descarga sin él.
 - Canales Xtream en vivo: intenta `.m3u8` y, si falla, `.ts` automáticamente.
 - Se permite tráfico HTTP plano (`network_security_config.xml`) porque muchos servidores IPTV no usan HTTPS.
 - Control remoto: OK = abrir, Atrás = cerrar controles → salir del reproductor → cerrar episodios.

@@ -14,26 +14,29 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import mx.ixtlan.tv.data.local.TokenStore
 import mx.ixtlan.tv.data.model.Category
 import mx.ixtlan.tv.data.model.Episode
 import mx.ixtlan.tv.data.model.MediaEntry
 import mx.ixtlan.tv.data.model.PlaybackRequest
 import mx.ixtlan.tv.data.network.AppConfig
-import mx.ixtlan.tv.data.repository.AuthRepository
+import mx.ixtlan.tv.data.repository.DeviceRepository
+import mx.ixtlan.tv.data.repository.PairingCode
 import mx.ixtlan.tv.data.repository.PlaylistRepository
-import mx.ixtlan.tv.data.repository.PollResult
-import mx.ixtlan.tv.data.repository.UnauthorizedException
+import mx.ixtlan.tv.data.update.AppUpdater
+import mx.ixtlan.tv.data.update.UpdateInfo
 
 sealed interface AppScreen {
     data object Starting : AppScreen
 
     data class Linking(
         val userCode: String,
-        val verificationUrl: String,
+        val portalUrl: String,
         val secondsLeft: Int,
         val message: String? = null,
     ) : AppScreen
+
+    /** Vinculada, pero la cuenta del dueño no tiene acceso activo (profiles.access_until). */
+    data class NoAccess(val accessUntil: String?) : AppScreen
 
     data object LoadingLibrary : AppScreen
 
@@ -53,10 +56,18 @@ sealed interface AppScreen {
     data class Error(val message: String, val canUnlink: Boolean) : AppScreen
 }
 
+sealed interface UpdateState {
+    data object None : UpdateState
+    data class Available(val info: UpdateInfo) : UpdateState
+    data class Downloading(val info: UpdateInfo, val progress: Float) : UpdateState
+    data class NeedsPermission(val info: UpdateInfo) : UpdateState
+    data class Failed(val info: UpdateInfo, val message: String) : UpdateState
+}
+
 class MainViewModel(
-    private val tokenStore: TokenStore,
-    private val auth: AuthRepository,
+    private val device: DeviceRepository,
     private val repo: PlaylistRepository,
+    private val updater: AppUpdater,
 ) : ViewModel() {
 
     private val _screen = MutableStateFlow<AppScreen>(AppScreen.Starting)
@@ -65,126 +76,143 @@ class MainViewModel(
     private val _playback = MutableStateFlow<PlaybackRequest?>(null)
     val playback: StateFlow<PlaybackRequest?> = _playback.asStateFlow()
 
-    private var linkJob: Job? = null
-    private var libraryJob: Job? = null
+    private val _update = MutableStateFlow<UpdateState>(UpdateState.None)
+    val update: StateFlow<UpdateState> = _update.asStateFlow()
+
+    private var mainJob: Job? = null
     private var itemsJob: Job? = null
     private var episodesJob: Job? = null
 
     init {
         start()
+        checkForUpdate()
     }
 
-    /** Punto de entrada: con token => cargar listas; sin token => vincular. */
+    /** Arranque: ¿la TV ya está vinculada en Supabase? */
     fun start() {
         cancelAll()
         _screen.value = AppScreen.Starting
-        viewModelScope.launch {
-            val token = tokenStore.current()
-            if (token.isNullOrBlank()) startLinking() else loadLibrary(token)
+        mainJob = viewModelScope.launch {
+            try {
+                val st = device.status()
+                when {
+                    !st.linked -> runLinking()
+                    !st.access -> runNoAccess(st.accessUntil)
+                    else -> runLibrary()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _screen.value = AppScreen.Error("No se pudo conectar con el servidor.\n${e.readable()}", canUnlink = false)
+            }
         }
     }
 
     fun unlink() {
         cancelAll()
-        viewModelScope.launch {
-            tokenStore.clear()
+        _screen.value = AppScreen.Starting
+        mainJob = viewModelScope.launch {
+            device.unlink()
             repo.clear()
-            startLinking()
-        }
-    }
-
-    // ------------------------------------------------------------------
-    // 1) Device Authorization Flow
-    // ------------------------------------------------------------------
-    private fun startLinking() {
-        linkJob?.cancel()
-        linkJob = viewModelScope.launch {
-            while (isActive) {
-                val code = try {
-                    auth.requestCode()
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    _screen.value = AppScreen.Error(
-                        "No se pudo contactar el portal para obtener un código.\n${e.readable()}",
-                        canUnlink = false,
-                    )
-                    return@launch
-                }
-
-                var intervalMs = code.interval.coerceAtLeast(1) * 1000L
-                val expiresAt = now() + code.expiresIn.coerceAtLeast(30) * 1000L
-                val url = code.verificationUri
-                    ?: AppConfig.PORTAL_BASE_URL.removePrefix("https://").removeSuffix("/")
-                var nextPoll = now() + intervalMs
-                var message: String? = null
-
-                pollLoop@ while (isActive && now() < expiresAt) {
-                    _screen.value = AppScreen.Linking(
-                        userCode = code.userCode,
-                        verificationUrl = url,
-                        secondsLeft = ((expiresAt - now()) / 1000).toInt(),
-                        message = message,
-                    )
-                    delay(1000)
-                    if (now() < nextPoll) continue@pollLoop
-
-                    val result = try {
-                        auth.poll(code.deviceCode)
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        message = "Sin conexión con el portal, reintentando…"
-                        null
-                    }
-                    when (result) {
-                        is PollResult.Authorized -> {
-                            loadLibrary(result.token)
-                            return@launch
-                        }
-                        PollResult.SlowDown -> intervalMs += 5_000
-                        PollResult.Expired -> break@pollLoop
-                        is PollResult.Denied -> {
-                            message = "${result.message}. Generando un código nuevo…"
-                            break@pollLoop
-                        }
-                        PollResult.Pending -> message = null
-                        null -> Unit
-                    }
-                    nextPoll = now() + intervalMs
-                }
-                // Código expirado o rechazado: el while externo pide uno nuevo.
-            }
-        }
-    }
-
-    // ------------------------------------------------------------------
-    // 2) Listas del portal
-    // ------------------------------------------------------------------
-    private fun loadLibrary(token: String) {
-        libraryJob?.cancel()
-        libraryJob = viewModelScope.launch {
-            _screen.value = AppScreen.LoadingLibrary
             try {
-                val result = repo.loadLibrary(token)
-                if (result.categories.isEmpty()) {
-                    val detail = if (result.warnings.isNotEmpty()) "\n" + result.warnings.joinToString("\n") else ""
-                    _screen.value = AppScreen.Error(
-                        "Esta TV está vinculada, pero no tiene listas disponibles en tu portal.$detail",
-                        canUnlink = true,
-                    )
-                } else {
-                    _screen.value = AppScreen.Browse(categories = result.categories, warnings = result.warnings)
-                    selectCategory(result.categories.first())
-                }
+                runLinking()
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: UnauthorizedException) {
-                tokenStore.clear()
-                startLinking()
             } catch (e: Exception) {
-                _screen.value = AppScreen.Error("No se pudieron cargar tus listas.\n${e.readable()}", canUnlink = true)
+                _screen.value = AppScreen.Error("No se pudo generar el código.\n${e.readable()}", canUnlink = false)
             }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 1) Código de 6 caracteres (cambia cada 10 min) + espera de vinculación
+    // ------------------------------------------------------------------
+    private suspend fun runLinking() {
+        var code: PairingCode? = null
+        var message: String? = null
+        var nextPoll = now() + AppConfig.STATUS_POLL_MS
+
+        while (viewModelScope.isActive) {
+            val c = code
+            if (c == null || now() >= c.expiresAtMs - 3_000) {
+                code = device.newPairingCode()   // si falla, lo atrapa start()/unlink()
+                message = null
+                continue
+            }
+            _screen.value = AppScreen.Linking(
+                userCode = c.code,
+                portalUrl = AppConfig.PORTAL_URL,
+                secondsLeft = ((c.expiresAtMs - now()) / 1000).toInt().coerceAtLeast(0),
+                message = message,
+            )
+            delay(1000)
+            if (now() < nextPoll) continue
+
+            val st = try {
+                device.status()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                message = "Sin conexión, reintentando…"
+                null
+            }
+            nextPoll = now() + AppConfig.STATUS_POLL_MS
+            if (st?.linked == true) {
+                if (st.access) runLibrary() else runNoAccess(st.accessUntil)
+                return
+            } else if (st != null) {
+                message = null
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Vinculada sin acceso: revisa cada 30 s hasta que el admin lo active
+    // ------------------------------------------------------------------
+    private suspend fun runNoAccess(accessUntil: String?) {
+        _screen.value = AppScreen.NoAccess(accessUntil)
+        while (viewModelScope.isActive) {
+            delay(30_000)
+            val st = try { device.status() } catch (e: CancellationException) { throw e } catch (e: Exception) { null }
+            when {
+                st == null -> Unit
+                !st.linked -> { runLinking(); return }
+                st.access -> { runLibrary(); return }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 2) Listas asignadas (RLS de playlists) → M3U / Xtream
+    // ------------------------------------------------------------------
+    private suspend fun runLibrary() {
+        _screen.value = AppScreen.LoadingLibrary
+        try {
+            val playlists = device.playlists()
+            if (playlists.isEmpty()) {
+                val st = device.status()
+                if (!st.linked) { runLinking(); return }
+                if (!st.access) { runNoAccess(st.accessUntil); return }
+                _screen.value = AppScreen.Error(
+                    "Esta TV está vinculada, pero tu cuenta no tiene listas.\nAgrégalas en ${AppConfig.PORTAL_URL} → Agregar lista.",
+                    canUnlink = true,
+                )
+                return
+            }
+            val result = repo.loadLibrary(playlists)
+            if (result.categories.isEmpty()) {
+                _screen.value = AppScreen.Error(
+                    "No se pudo abrir ninguna lista.\n" + result.warnings.joinToString("\n"),
+                    canUnlink = true,
+                )
+            } else {
+                _screen.value = AppScreen.Browse(categories = result.categories, warnings = result.warnings)
+                selectCategory(result.categories.first())
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            _screen.value = AppScreen.Error("No se pudieron cargar tus listas.\n${e.readable()}", canUnlink = true)
         }
     }
 
@@ -254,12 +282,49 @@ class MainViewModel(
     }
 
     // ------------------------------------------------------------------
+    // Auto-actualización (GitHub Releases)
+    // ------------------------------------------------------------------
+    fun checkForUpdate() {
+        viewModelScope.launch {
+            val info = try { updater.check() } catch (e: CancellationException) { throw e } catch (e: Exception) { null }
+            if (info != null && _update.value !is UpdateState.Downloading) _update.value = UpdateState.Available(info)
+        }
+    }
+
+    /** Un clic: pide el permiso si falta, descarga y abre el instalador. */
+    fun installUpdate() {
+        val info = when (val s = _update.value) {
+            is UpdateState.Available -> s.info
+            is UpdateState.NeedsPermission -> s.info
+            is UpdateState.Failed -> s.info
+            else -> return
+        }
+        if (!updater.canInstall()) {
+            _update.value = UpdateState.NeedsPermission(info)
+            updater.openInstallPermissionSettings()
+            return
+        }
+        viewModelScope.launch {
+            _update.value = UpdateState.Downloading(info, 0f)
+            try {
+                val apk = updater.download(info) { p -> _update.value = UpdateState.Downloading(info, p) }
+                _update.value = UpdateState.Available(info) // si cancelan el instalador, pueden volver a intentar
+                updater.install(apk)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _update.value = UpdateState.Failed(info, e.readable())
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
     private fun updateBrowse(transform: (AppScreen.Browse) -> AppScreen.Browse) {
         _screen.update { s -> if (s is AppScreen.Browse) transform(s) else s }
     }
 
     private fun cancelAll() {
-        linkJob?.cancel(); libraryJob?.cancel(); itemsJob?.cancel(); episodesJob?.cancel()
+        mainJob?.cancel(); itemsJob?.cancel(); episodesJob?.cancel()
     }
 
     private fun now() = System.currentTimeMillis()
@@ -271,7 +336,7 @@ class MainViewModel(
             initializer {
                 val app = this[ViewModelProvider.AndroidViewModelFactory.APPLICATION_KEY] as IxtlanApp
                 val c = app.container
-                MainViewModel(c.tokenStore, c.authRepository, c.playlistRepository)
+                MainViewModel(c.deviceRepository, c.playlistRepository, c.appUpdater)
             }
         }
     }

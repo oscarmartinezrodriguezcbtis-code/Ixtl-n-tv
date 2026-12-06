@@ -39,15 +39,15 @@ fun LinkingScreen(state: AppScreen.Linking) {
             Spacer(Modifier.height(32.dp))
             Step("1", "Desde tu celular o computadora entra a:")
             Text(
-                state.verificationUrl,
+                state.portalUrl,
                 color = colors.primary,
                 fontSize = 24.sp,
                 fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.padding(start = 44.dp, top = 4.dp, bottom = 20.dp),
             )
-            Step("2", "Inicia sesión y ve a la sección de dispositivos.")
+            Step("2", "Inicia sesión y abre \"Vincular una TV\".")
             Spacer(Modifier.height(20.dp))
-            Step("3", "Escribe el código que aparece aquí.")
+            Step("3", "Escribe el código que aparece aquí y toca Vincular.")
         }
 
         Spacer(Modifier.width(48.dp))
@@ -76,7 +76,7 @@ fun LinkingScreen(state: AppScreen.Linking) {
                 Text("Esperando vinculación…", color = colors.onSurfaceVariant)
             }
             Spacer(Modifier.height(8.dp))
-            Text("El código expira en ${formatSeconds(state.secondsLeft)}", color = colors.onSurfaceVariant, fontSize = 14.sp)
+            Text("Cambia en ${formatSeconds(state.secondsLeft)}", color = colors.onSurfaceVariant, fontSize = 14.sp)
             state.message?.let {
                 Spacer(Modifier.height(12.dp))
                 Text(it, color = colors.secondary, fontSize = 14.sp)

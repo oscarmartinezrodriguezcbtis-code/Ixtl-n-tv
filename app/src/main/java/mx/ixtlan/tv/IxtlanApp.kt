@@ -2,10 +2,11 @@ package mx.ixtlan.tv
 
 import android.app.Application
 import android.content.Context
-import mx.ixtlan.tv.data.local.TokenStore
+import mx.ixtlan.tv.data.local.SessionStore
 import mx.ixtlan.tv.data.network.NetworkModule
-import mx.ixtlan.tv.data.repository.AuthRepository
+import mx.ixtlan.tv.data.repository.DeviceRepository
 import mx.ixtlan.tv.data.repository.PlaylistRepository
+import mx.ixtlan.tv.data.update.AppUpdater
 
 class IxtlanApp : Application() {
     lateinit var container: AppContainer
@@ -17,21 +18,24 @@ class IxtlanApp : Application() {
     }
 }
 
-/** Inyección manual de dependencias (sin Hilt para mantenerlo simple). */
+/** Inyección manual de dependencias. */
 class AppContainer(context: Context) {
-    val tokenStore = TokenStore(context)
+    val sessionStore = SessionStore(context)
 
-    val authRepository = AuthRepository(
-        context = context,
-        api = NetworkModule.portalApi,
-        json = NetworkModule.json,
-        tokenStore = tokenStore,
+    val deviceRepository = DeviceRepository(
+        api = NetworkModule.supabaseApi,
+        store = sessionStore,
     )
 
     val playlistRepository = PlaylistRepository(
-        portalApi = NetworkModule.portalApi,
         xtreamApi = NetworkModule.xtreamApi,
         httpClient = NetworkModule.okHttp,
+        json = NetworkModule.json,
+    )
+
+    val appUpdater = AppUpdater(
+        context = context.applicationContext,
+        http = NetworkModule.okHttp,
         json = NetworkModule.json,
     )
 }
